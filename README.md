@@ -1,4 +1,4 @@
-# PepTox-MGF: Interpretable Multi-Modal Gated Fusion for Peptide Toxicity Prediction
+# PepTox-MGF: Interpretable Gated Fusion of Structural and Sequence Features for Peptide Toxicity Prediction
 
 This repository contains the official implementation of **PepTox-MGF**, a deep learning framework for peptide toxicity prediction that integrates handcrafted biochemical descriptors with ESM2 sequence embeddings and ESMFold-predicted 3D structures through an adaptive gated fusion mechanism.
 
@@ -128,7 +128,7 @@ python train.py
 All random seeds are set in the scripts (seed=42). For exact reproduction of the paper results, use the provided hyperparameters and the same dataset splits.
 
 ## License
-This project is licensed under the MIT License – see the [LICENSE](LICENSE) file for details.
+This project is released for academic research purposes only. Please contact the authors for commercial use.
 
 ---
 

@@ -7,15 +7,15 @@ from iFeature import iFeature
 from tqdm import tqdm
 import xgboost as xgb
 from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
 import joblib
-
 
 # ================== 配置 ==================
 MAX_LEN = 50
 FEATURE_DIR = "./features/handcrafted_features"
 os.makedirs(FEATURE_DIR, exist_ok=True)
 
-
+# ================== 逐条提取特征 ==================
 def extract_all_features(seq: str):
     feats = {}
     feats.update(iFeature.GetAAC(seq))
@@ -25,7 +25,6 @@ def extract_all_features(seq: str):
     feats.update(iFeature.GetPAAC(seq, lamda=5))
     feats.update(iFeature.GetQSO(seq))
     return feats
-
 
 def process_fasta_to_features(fasta_path, save_pkl_path):
     """处理一个FASTA文件，提取所有特征，保存为DataFrame pickle"""
@@ -38,7 +37,6 @@ def process_fasta_to_features(fasta_path, save_pkl_path):
         labels.append(int(record.id.split("|")[-1]))
         all_ids.append(record.id)
 
-    # 逐条提取特征
     feat_dicts = []
     for seq in tqdm(sequences, desc=f"Extracting features from {os.path.basename(fasta_path)}"):
         try:
@@ -46,20 +44,16 @@ def process_fasta_to_features(fasta_path, save_pkl_path):
             feat_dicts.append(fd)
         except Exception as e:
             print(f"Error on sequence: {seq[:20]}... {e}")
-            # 填充空字典
             feat_dicts.append({})
 
-    df = pd.DataFrame(feat_dicts)
+    df = pd.DataFrames(feat_dicts)
     df['label'] = labels
     df['original_id'] = all_ids
     df['sequence'] = sequences
-
-    # 保存
     with open(save_pkl_path, 'wb') as f:
         pickle.dump(df, f)
     print(f"Saved {df.shape[0]} samples, {df.shape[1] - 3} features to {save_pkl_path}")
     return df
-
 
 # 处理训练集和测试集
 train_fasta = "/Datasets/train_data.fasta"
@@ -69,14 +63,18 @@ train_df = process_fasta_to_features(train_fasta, os.path.join(FEATURE_DIR, "tra
 test1_df = process_fasta_to_features(test1_fasta, os.path.join(FEATURE_DIR, "test1_handcrafted_full.pkl"))
 test2_df = process_fasta_to_features(test2_fasta, os.path.join(FEATURE_DIR, "test2_handcrafted_full.pkl"))
 
+# ================== 特征筛选与标准化 ==================
 
-# ================== 特征筛选（仅对训练集） ==================
-print("Starting feature selection...")
-X_train = train_df.drop(['label', 'original_id', 'sequence'], axis=1).values
-y_train = train_df['label'].values
+# 划分训练/验证子集
+print("Splitting training data into train/val split (random_state=42, 80/20)...")
+train_idx, val_idx = train_test_split(
+    range(len(train_df)), test_size=0.2, random_state=42
+)
 
-# 移除全为NaN或无穷的列（有些特征可能提取失败）
-X_train = np.nan_to_num(X_train, nan=0.0, posinf=0.0, neginf=0.0)
+# XGBoost 特征筛选——仅在训练子集上 fit
+print("Starting feature selection on training split...")
+X_train_split = train_df.drop(['label', 'original_id', 'sequence'], axis=1).values
+y_train_split = train_df['label'].values
 
 model = xgb.XGBClassifier(
     n_estimators=100,
@@ -89,9 +87,9 @@ model = xgb.XGBClassifier(
     use_label_encoder=False,
     eval_metric="logloss"
 )
-model.fit(X_train, y_train)
-importance = model.feature_importances_
 
+model.fit(X_train_split[train_idx], y_train_split[train_idx])
+importance = model.feature_importances_
 
 # 筛选所有重要性>0的特征
 non_zero_mask = importance > 0
@@ -101,8 +99,6 @@ sorted_idx = np.argsort(non_zero_importance)[::-1]
 top_idx = non_zero_idx[sorted_idx]
 top_importance = non_zero_importance[sorted_idx]
 
-
-# 保存索引和特征名称
 feature_names = train_df.drop(['label', 'original_id', 'sequence'], axis=1).columns.tolist()
 selected_feature_names = [feature_names[i] for i in top_idx]
 np.save(os.path.join(FEATURE_DIR, "hand_feature_idx.npy"), top_idx)
@@ -112,8 +108,7 @@ with open(os.path.join(FEATURE_DIR, "hand_feature_names.txt"), "w") as f:
 
 print(f"Selected importance > 0: {len(top_idx)} features, saved index and names.")
 
-
-# 对训练集、测试集应用筛选
+# 对训练子集、Test1、Test2 应用筛选
 def apply_selection(df, idx):
     X = df.drop(['label', 'original_id', 'sequence'], axis=1).values
     X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
@@ -124,20 +119,22 @@ X_train_sel = apply_selection(train_df, top_idx)
 X_test1_sel = apply_selection(test1_df, top_idx)
 X_test2_sel = apply_selection(test2_df, top_idx)
 
-# ---- 标准化 ----
+# StandardScaler——仅在训练子集上 fit，再 transform 全部
+print("Fitting StandardScaler on training split only...")
 scaler = StandardScaler()
-X_train_sel = scaler.fit_transform(X_train_sel)   # 训练集：fit + transform
-X_test1_sel = scaler.transform(X_test1_sel)       # 测试集：只能用 transform！
+scaler.fit(X_train_sel[train_idx])   # 仅 fit，不转换
+X_train_sel = scaler.transform(X_train_sel)   # 再 transform 全部训练集
+X_test1_sel = scaler.transform(X_test1_sel)   # 测试集仅 transform
 X_test2_sel = scaler.transform(X_test2_sel)
+
 joblib.dump(scaler, os.path.join(FEATURE_DIR, "hand_scaler.pkl"))
 
-# 保存筛选和标准化后的特征和标签（为方便后续模型使用，也一并保存标签）
+# 保存筛选和标准化后的特征和标签
 np.save(os.path.join(FEATURE_DIR, "train_hand_selected.npy"), X_train_sel)
 np.save(os.path.join(FEATURE_DIR, "train_labels.npy"), train_df['label'].values)
 np.save(os.path.join(FEATURE_DIR, "test1_hand_selected.npy"), X_test1_sel)
 np.save(os.path.join(FEATURE_DIR, "test1_labels.npy"), test1_df['label'].values)
 np.save(os.path.join(FEATURE_DIR, "test2_hand_selected.npy"), X_test2_sel)
 np.save(os.path.join(FEATURE_DIR, "test2_labels.npy"), test2_df['label'].values)
-
 
 print("All done. Handcrafted features extracted and selected.")
